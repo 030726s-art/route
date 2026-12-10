@@ -61,6 +61,14 @@ h1 .num { font-family: var(--f-display); font-weight: 600; }
 .sub { font-size: 13px; opacity: .8; }
 .tools { margin-left: auto; align-self: flex-start; flex: none; display: flex; gap: 8px; align-items: center; }
 .theme { flex: none; white-space: nowrap; display: flex; border: 1px solid rgb(255 255 255 / .35); border-radius: 999px; padding: 3px; gap: 2px; }
+/* 12월 캐롤 버튼: 누르면 '고요한 밤' 오르골 연주 */
+.carol { flex: none; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font: inherit; font-size: 13px; font-weight: 700; padding: 7px 13px 7px 11px; border-radius: 999px; cursor: pointer; color: #f0d79a; background: rgb(255 255 255 / .04); border: 1px solid rgb(212 176 106 / .45); }
+.carol svg { width: 15px; height: 15px; }
+.carol[aria-pressed="true"] { color: #141210; background: linear-gradient(145deg, #f0d79a, #c9a24a); border-color: transparent; box-shadow: 0 0 16px rgb(212 176 106 / .35); }
+.carol:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) { .carol[aria-pressed="true"] svg { animation: carolbob 1.8s ease-in-out infinite; } }
+@keyframes carolbob { 50% { transform: translateY(-2px) rotate(-6deg); } }
+@media (max-width: 640px) { .carol { font-size: 12px; padding: 5px 10px 5px 9px; } }
 /* 월 선택: 달력 아이콘 + 11월/12월 */
 .month { flex: none; white-space: nowrap; display: flex; align-items: center; gap: 8px; padding: 4px; border-radius: 16px; background: linear-gradient(180deg, rgb(255 255 255 / .07), rgb(255 255 255 / .02)); box-shadow: inset 0 0 0 1px rgb(212 176 106 / .35), 0 6px 18px rgb(0 0 0 / .35); }
 .month .cal-ico { width: 34px; height: 34px; border-radius: 12px; display: grid; place-items: center; flex: none; color: #141210; background: linear-gradient(145deg, #f0d79a, #c9a24a); box-shadow: inset 0 1px 0 rgb(255 255 255 / .5); }
@@ -324,6 +332,7 @@ h1 .num, .total, .prow-head .tt b, .changes h2 .cnt { font-variant-numeric: lini
           <button type="button" data-m="12"><small>DEC</small><b>12<i>월</i></b></button>
         </span>
       </div>
+      <button type="button" class="carol" id="carol" aria-pressed="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18.5V6.2l10-2.2v12.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="6.6" cy="18.6" r="2.6" fill="currentColor"/><circle cx="16.6" cy="16.4" r="2.6" fill="currentColor"/></svg><span class="cl">고요한 밤</span></button>
       <div class="theme" role="group" aria-label="화면 밝기">
         <button type="button" id="th-light" data-t="light">화이트</button>
         <button type="button" id="th-dark" data-t="dark">블랙</button>
@@ -545,6 +554,90 @@ function renderChanges() {
     const b = e.target.closest('.chg'); if (!b) return;
     const q = document.getElementById('q'); q.value = b.dataset.name; renderMine(q.value);
     q.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+}
+
+// 12월 캐롤: '고요한 밤'(F. Gruber, 1818, 저작권 만료) 멜로디를 Web Audio 오르골 소리로 직접 연주한다. 파일 없음
+const Carol = (() => {
+  const BEAT = 0.62, VOL = 0.3;
+  const N = { C4: 60, D4: 62, E4: 64, F4: 65, G4: 67, A4: 69, B4: 71, C5: 72, D5: 74, E5: 76, F5: 77 };
+  // [음, 박] 3/4박자
+  const MEL = [
+    ['G4',1.5],['A4',.5],['G4',1],['E4',3], ['G4',1.5],['A4',.5],['G4',1],['E4',3],
+    ['D5',2],['D5',1],['B4',3], ['C5',2],['C5',1],['G4',3],
+    ['A4',2],['A4',1],['C5',1.5],['B4',.5],['A4',1],['G4',1.5],['A4',.5],['G4',1],['E4',3],
+    ['A4',2],['A4',1],['C5',1.5],['B4',.5],['A4',1],['G4',1.5],['A4',.5],['G4',1],['E4',3],
+    ['D5',2],['D5',1],['F5',1.5],['D5',.5],['B4',1],['C5',3],['E5',3],
+    ['C5',1.5],['G4',.5],['E4',1],['G4',1.5],['F4',.5],['D4',1],['C4',6]
+  ];
+  // 마디마다 받침 화음(근음)
+  const BARS = ['C','C','C','C','G','G','C','C','F','F','C','C','F','F','C','C','G','G','C','C','C','G','C','C'];
+  const CH = { C: [48, 55, 64], G: [43, 55, 62], F: [41, 57, 65] };
+  const hz = m => 440 * Math.pow(2, (m - 69) / 12);
+  let ctx, master, timer, playing = false, stopT;
+  function init() {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    master = ctx.createGain(); master.gain.value = 0;
+    const verb = ctx.createConvolver(), len = ctx.sampleRate * 3, ir = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.5); }
+    verb.buffer = ir;
+    const wet = ctx.createGain(); wet.gain.value = 0.35;
+    master.connect(ctx.destination); master.connect(verb); verb.connect(wet); wet.connect(ctx.destination);
+  }
+  function bell(m, t, vel, len) {
+    [[1, 'sine', 1], [2, 'sine', .3], [3.01, 'triangle', .08]].forEach(([mul, type, amp]) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = type; o.frequency.value = hz(m) * mul;
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vel * amp, t + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+      o.connect(g); g.connect(master); o.start(t); o.stop(t + len + 0.05);
+    });
+  }
+  function pad(m, t, dur) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'sine'; o.frequency.value = hz(m);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.045, t + 0.4);
+    g.gain.setValueAtTime(0.045, t + dur - 0.3); g.gain.linearRampToValueAtTime(0, t + dur + 0.8);
+    o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.9);
+  }
+  function playOnce(t0) {
+    let t = t0;
+    MEL.forEach(([n, b]) => { bell(N[n], t, 0.22, Math.max(1.6, b * BEAT + 0.8)); t += b * BEAT; });
+    BARS.forEach((c, i) => CH[c].forEach(m => pad(m, t0 + i * 3 * BEAT, 3 * BEAT)));
+    return t - t0;
+  }
+  function loop() {
+    if (!playing) return;
+    const len = playOnce(ctx.currentTime + 0.1);
+    timer = setTimeout(loop, (len + 2.5) * 1000);   // 한 번 끝나면 잠깐 쉬고 다시
+  }
+  function start() {
+    if (!ctx) init();
+    clearTimeout(stopT); ctx.resume(); playing = true;
+    master.gain.cancelScheduledValues(ctx.currentTime);
+    master.gain.setValueAtTime(master.gain.value, ctx.currentTime);
+    master.gain.linearRampToValueAtTime(VOL, ctx.currentTime + 1.5);
+    if (!timer) loop();
+  }
+  function stop() {
+    if (!ctx) return;
+    playing = false; clearTimeout(timer); timer = null;
+    master.gain.cancelScheduledValues(ctx.currentTime);
+    master.gain.setValueAtTime(master.gain.value, ctx.currentTime);
+    master.gain.linearRampToValueAtTime(0, ctx.currentTime + 1.2);
+    stopT = setTimeout(() => { if (!playing) ctx.suspend(); }, 1400);
+  }
+  document.addEventListener('visibilitychange', () => { if (ctx && playing) document.hidden ? ctx.suspend() : ctx.resume(); });
+  return { start, stop, get playing() { return playing; } };
+})();
+{
+  const btn = document.getElementById('carol'), now = new Date();
+  btn.hidden = !(now.getFullYear() === 2026 && now.getMonth() === 11);   // 12월에만 보인다
+  btn.onclick = () => {
+    const on = !Carol.playing;
+    try { on ? Carol.start() : Carol.stop(); } catch (e) { return; }
+    btn.setAttribute('aria-pressed', on);
+    btn.setAttribute('aria-label', on ? '캐롤 끄기' : '캐롤 듣기');
   };
 }
 
